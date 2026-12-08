@@ -25,6 +25,13 @@ export const router = createBrowserRouter([
         },
       },
       {
+        path: paths.ai,
+        lazy: async () => {
+          const { AiPage } = await import('../pages/AiPage');
+          return { Component: AiPage };
+        },
+      },
+      {
         path: `${paths.documents}/:id`,
         // Includes pdf.js, so it's only downloaded when a PDF is opened.
         lazy: async () => {
