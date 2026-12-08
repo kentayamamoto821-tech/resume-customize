@@ -7,6 +7,7 @@ const navItems = [
   { label: 'Workflow', to: paths.workflow },
   { label: 'Users', to: paths.users },
   { label: 'Documents', to: paths.documents },
+  { label: 'AI', to: paths.ai },
 ];
 
 export function Header() {
