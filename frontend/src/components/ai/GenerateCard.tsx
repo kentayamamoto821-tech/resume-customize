@@ -6,6 +6,7 @@ import {
   Card,
   Field,
   Heading,
+  Link,
   List,
   NativeSelect,
   Stack,
@@ -13,6 +14,8 @@ import {
   Textarea,
   Wrap,
 } from '@chakra-ui/react';
+import { Link as RouterLink } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { LuSparkles } from 'react-icons/lu';
 import {
   generateResumeContentSchema,
@@ -20,22 +23,54 @@ import {
   type GenerateResumeContentResult,
 } from '@resume/shared';
 import { useGenerateResumeContent, useOpenAiKeyStatus } from '../../apis/ai';
+import {
+  jobDescriptionKeys,
+  jobDescriptionsApi,
+  useJobDescriptions,
+} from '../../apis/jobDescriptions';
 import { useUsers } from '../../apis/users';
+import { paths } from '../../routes/paths';
 import { getApiFieldErrors, getErrorMessage, issuesToFieldErrors, type FieldErrors } from '../../utils/errors';
 
 // The API caps pages at 100, which is plenty for a picker.
-const USER_OPTIONS_LIMIT = 100;
+const OPTIONS_LIMIT = 100;
 
 /** Picks a user and a job description, and shows the content OpenAI writes for them. */
 export function GenerateCard() {
   const { data: keyStatus } = useOpenAiKeyStatus();
-  const users = useUsers({ limit: USER_OPTIONS_LIMIT, offset: 0 });
+  const users = useUsers({ limit: OPTIONS_LIMIT, offset: 0 });
+  const savedJobs = useJobDescriptions({ limit: OPTIONS_LIMIT, offset: 0 });
+  const queryClient = useQueryClient();
   const generate = useGenerateResumeContent();
 
   const [userId, setUserId] = useState('');
   const [jobDescription, setJobDescription] = useState('');
+  const [savedJobId, setSavedJobId] = useState('');
+  const [loadingSavedJob, setLoadingSavedJob] = useState(false);
+  const [savedJobError, setSavedJobError] = useState<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [result, setResult] = useState<GenerateResumeContentResult | null>(null);
+
+  /** Fills the text box with a saved job description's full text. */
+  const loadSavedJob = async (value: string) => {
+    setSavedJobId(value);
+    setSavedJobError(null);
+    const id = Number(value);
+    if (!id) return;
+    setLoadingSavedJob(true);
+    try {
+      const jd = await queryClient.fetchQuery({
+        queryKey: jobDescriptionKeys.detail(id),
+        queryFn: ({ signal }) => jobDescriptionsApi.get(id, signal),
+      });
+      setJobDescription(jd.rawText);
+      setErrors(({ jobDescription: _cleared, ...rest }) => rest);
+    } catch (err) {
+      setSavedJobError(getErrorMessage(err));
+    } finally {
+      setLoadingSavedJob(false);
+    }
+  };
 
   const keyMissing = keyStatus !== undefined && !keyStatus.configured;
 
@@ -98,6 +133,40 @@ export function GenerateCard() {
               <Field.ErrorText>{errors.userId}</Field.ErrorText>
             </Field.Root>
 
+            <Field.Root invalid={!!savedJobError}>
+              <Field.Label>Saved job description</Field.Label>
+              <NativeSelect.Root disabled={generate.isPending || savedJobs.isPending || loadingSavedJob}>
+                <NativeSelect.Field
+                  placeholder={
+                    savedJobs.isPending
+                      ? 'Loading job descriptions…'
+                      : savedJobs.data?.total
+                        ? 'Choose one to fill in the text below'
+                        : 'No saved job descriptions yet'
+                  }
+                  value={savedJobId}
+                  onChange={(e) => loadSavedJob(e.target.value)}
+                >
+                  {savedJobs.data?.items.map((jd) => (
+                    <option key={jd.id} value={jd.id}>
+                      {jd.company ? `${jd.title} · ${jd.company}` : jd.title}
+                    </option>
+                  ))}
+                </NativeSelect.Field>
+                <NativeSelect.Indicator />
+              </NativeSelect.Root>
+              {savedJobError ? (
+                <Field.ErrorText>{savedJobError}</Field.ErrorText>
+              ) : (
+                <Field.HelperText>
+                  Optional.{' '}
+                  <Link asChild variant="underline">
+                    <RouterLink to={paths.jobDescriptions}>Add or edit job descriptions</RouterLink>
+                  </Link>
+                </Field.HelperText>
+              )}
+            </Field.Root>
+
             <Field.Root invalid={!!errors.jobDescription} required>
               <Field.Label>
                 Job description
@@ -110,9 +179,11 @@ export function GenerateCard() {
                 maxLength={MAX_JOB_DESCRIPTION_LENGTH}
                 onChange={(e) => {
                   setJobDescription(e.target.value);
+                  // Edited text no longer matches the saved one.
+                  setSavedJobId('');
                   setErrors(({ jobDescription: _cleared, ...rest }) => rest);
                 }}
-                disabled={generate.isPending}
+                disabled={generate.isPending || loadingSavedJob}
               />
               {errors.jobDescription ? (
                 <Field.ErrorText>{errors.jobDescription}</Field.ErrorText>

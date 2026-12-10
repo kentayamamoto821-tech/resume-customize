@@ -47,16 +47,6 @@ export interface User {
   updatedAt: string;
 }
 
-export const jobDescriptionInputSchema = z
-  .object({
-    rawText: z.string().optional(),
-    sourceUrl: z.url().optional(),
-  })
-  .refine((v) => v.rawText || v.sourceUrl, {
-    message: 'Provide rawText or sourceUrl',
-  });
-export type JobDescriptionInput = z.infer<typeof jobDescriptionInputSchema>;
-
 export const generateResumeSchema = z.object({
   userId: z.number().int(),
   jobDescriptionId: z.number().int(),
