@@ -25,6 +25,13 @@ export const router = createBrowserRouter([
         },
       },
       {
+        path: paths.jobDescriptions,
+        lazy: async () => {
+          const { JobDescriptionsPage } = await import('../pages/JobDescriptionsPage');
+          return { Component: JobDescriptionsPage };
+        },
+      },
+      {
         path: paths.ai,
         lazy: async () => {
           const { AiPage } = await import('../pages/AiPage');

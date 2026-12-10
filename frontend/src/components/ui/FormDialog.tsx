@@ -9,6 +9,8 @@ interface FormDialogProps {
   submitLabel: string;
   submitting?: boolean;
   onSubmit: () => void;
+  /** Dialog width; defaults to Chakra's `md`. */
+  size?: 'sm' | 'md' | 'lg' | 'xl';
   children: ReactNode;
 }
 
@@ -21,6 +23,7 @@ export function FormDialog({
   submitLabel,
   submitting = false,
   onSubmit,
+  size,
   children,
 }: FormDialogProps) {
   const formId = useId();
@@ -35,6 +38,7 @@ export function FormDialog({
       open={open}
       onOpenChange={(e) => onOpenChange(e.open)}
       placement="center"
+      size={size}
       closeOnInteractOutside={!submitting}
     >
       <Portal>
