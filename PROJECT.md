@@ -10,15 +10,15 @@ A full-stack TypeScript web app that tailors a candidate's resume to a target jo
 
 | Layer | Technology |
 |---|---|
-| Monorepo | npm workspaces: `shared`, `backend`, `frontend` |
+| Structure | One Node project (single `package.json`): Express server in `server/`, React client in `client/` |
 | Language | TypeScript 5.9 (ESM everywhere) |
-| Shared contract | Zod 4 schemas and types, used by both API and UI |
-| Backend | Node 22, Express 5, `pg` (raw SQL, no ORM), Multer (uploads) |
-| Database | PostgreSQL 17 (Docker Compose) and plain SQL migrations |
+| Shared code | `shared/`: Zod 4 schemas and types imported by both server and client (plain folder, no build step) |
+| Server | Node 22, Express 5, `mysql2` (raw SQL, no ORM), Multer (uploads) |
+| Database | MySQL 8.0.16+ (locally installed) and plain SQL migrations |
 | AI | OpenAI Chat Completions through `fetch` (no SDK), JSON mode; model is set by env, default `gpt-4.1-mini` |
-| Frontend | React 19, Vite 7, Chakra UI v3, TanStack Query v5, React Router v8 |
+| Client | React 19, Vite 7, Chakra UI v3, TanStack Query v5, React Router v8 |
 | PDF viewing | `pdfjs-dist` (lazy-loaded) |
-| Tests | Node test runner through `tsx --test` (shared package) |
+| Tests | Node test runner through `tsx --test` (`shared/*.test.ts`) |
 
 ---
 
@@ -26,42 +26,45 @@ A full-stack TypeScript web app that tailors a candidate's resume to a target jo
 
 ```
 resume-customize/
-├── shared/            # @resume/shared — the API contract
-│   └── src/
-│       ├── schemas.ts     # user, list query, theme, job-description schemas
-│       ├── profile.ts     # full profile schemas + toResumeData() visibility filter
-│       ├── ai.ts          # prompts, API-key & generation schemas, output schema
-│       ├── documents.ts   # PDF constants & DocumentFile type
-│       ├── api.ts         # Paginated<T>, ApiError, HealthResponse
-│       └── *.test.ts      # unit tests (profile, ai)
-├── backend/           # @resume/backend — Express REST API
-│   ├── db/migrations/     # 001…004 *.sql, applied in order
-│   └── src/
-│       ├── config/env.ts          # zod-validated environment
-│       ├── routes/ → controllers/ → services/ → repositories/
-│       ├── services/openai.client.ts     # minimal OpenAI REST client
-│       ├── services/openai-key.store.ts  # in-memory API key with TTL
-│       ├── middlewares/           # logger, upload, 404, error handler
-│       └── db/                    # pool, migrate runner, pg error helpers
-├── frontend/          # @resume/frontend — React SPA
-│   └── src/
-│       ├── pages/         # Home, Users, Documents, DocumentViewer, Ai, NotFound
-│       ├── components/    # home/, users/, documents/, ai/, pdf/, layout/, ui/
-│       ├── apis/          # fetch client + TanStack Query hooks per resource
-│       └── routes/        # router (lazy-loaded pages) and path constants
-├── docker-compose.yml # Postgres service
+├── package.json        # all dependencies and scripts
 ├── .env.example
-└── tsconfig.base.json
+├── server/             # Express API (also serves the built client in production)
+│   ├── index.ts            # starts the HTTP server
+│   ├── app.ts              # Express app: middleware, /api routes, static client
+│   ├── config/
+│   │   ├── env.ts          # zod-validated environment
+│   │   └── db.ts           # MySQL pool + query helpers
+│   ├── db/
+│   │   ├── setup.sql       # one-time: creates the database and app user (run as root)
+│   │   ├── migrations/     # *.sql, applied in order (001_init.sql = full schema)
+│   │   └── migrate.ts      # migration runner (npm run db:migrate)
+│   ├── models/             # SQL queries per table (user, document, job-description, profile)
+│   ├── routes/             # URL → controller
+│   ├── controllers/        # validate input, call a service, send the response
+│   ├── services/           # business rules, OpenAI client, in-memory API key store
+│   ├── middlewares/        # logger, upload, 404, error handler
+│   └── utils/
+├── client/             # React app (Vite)
+│   ├── index.html
+│   ├── vite.config.ts      # dev proxy /api → :4000, build → dist/public
+│   └── src/
+│       ├── pages/          # Home, Users, JobDescriptions, Documents, DocumentViewer, Ai, NotFound
+│       ├── components/     # home/, users/, jobDescriptions/, documents/, ai/, pdf/, layout/, ui/
+│       ├── api/            # fetch client + TanStack Query hooks per resource
+│       └── routes/         # router (lazy-loaded pages) and path constants
+└── shared/             # schemas, types and prompts used by both sides (+ unit tests)
 ```
 
-### Backend architecture
+The server imports shared code with relative paths (`../../shared/index.js`); the client uses the `@shared` alias (set in `client/tsconfig.json` and `client/vite.config.ts`).
 
-There are four layers, each with one job:
+### Server architecture
+
+Each layer has one job:
 
 - **Routes**: map URLs to controller functions.
 - **Controllers**: parse and validate input with the shared Zod schemas, then call a service and shape the HTTP response.
 - **Services**: business rules (email-uniqueness conflicts, PDF signature checks, the AI generation flow).
-- **Repositories**: parameterized SQL only.
+- **Models**: parameterized SQL only.
 
 When validation fails, the code throws a `ZodError`. The central error handler turns it into a `400` response with per-field `details`, which the UI maps back onto form fields.
 
@@ -75,18 +78,18 @@ When validation fails, the code throws a `ZodError`. The central error handler t
 
 ### 2. Profile model with visibility controls (`shared/src/profile.ts`, migration `004`)
 - Job title, work experiences (company, address, role, start and end month in `YYYY-MM` form, where an empty end month means "Present") and education entries. Each list holds at most 20 entries and keeps its order.
-- Every entry has a `showInResume` switch. Every field has a visibility flag, stored as a JSONB map in which a missing key means "shown".
+- Every entry has a `showInResume` switch. Every field has a visibility flag, stored as a JSON map in which a missing key means "shown".
 - `toResumeData()` applies these switches and returns exactly what the resume shows. The AI generator uses it, so hidden data never reaches OpenAI.
 
 ### 3. AI resume content: `/ai`
-1. **API key card**: the user pastes an OpenAI key. The backend checks it against `GET /models` and then keeps it **in process memory only**. It is never written to the database, disk or logs, it expires after `OPENAI_KEY_TTL_MINUTES`, and the UI only ever sees a masked form (`sk-…abcd`).
-2. **Prompt card**: shows the exact system and user prompts. They live in `shared`, so the UI shows what the backend sends.
+1. **API key card**: the user pastes an OpenAI key. The server checks it against `GET /models` and then keeps it **in process memory only**. It is never written to the database, disk or logs, it expires after `OPENAI_KEY_TTL_MINUTES`, and the UI only ever sees a masked form (`sk-…abcd`).
+2. **Prompt card**: shows the exact system and user prompts. They live in `shared`, so the UI shows what the server sends.
 3. **Generate card**: pick a user, paste a job description (20 to 20,000 characters) and click Generate. The model returns JSON `{ summary, skills[], experiences[{companyName, roleTitle, highlights[]}] }`, which is checked against `resumeContentSchema` before it is displayed.
 - Prompt rules: only facts from the profile may be used, nothing may be invented, the summary is 2–4 sentences, and there are at most 15 skills and 2–5 highlights per job.
 - Errors are mapped to clear statuses: `412` when no key is saved, `401` for a rejected key, `429` for a rate limit or used-up quota, `504` for a timeout (after 90 s), and `502` for bad, cut-off or empty output.
 
 ### 4. Documents (PDF import & viewer): `/documents`, `/documents/:id`
-- Upload one PDF (up to 10 MB). The backend checks the `%PDF-` signature, cleans the file name (UTF-8 names such as Japanese are supported) and stores the bytes in a Postgres `BYTEA` column, so no file storage is needed.
+- Upload one PDF (up to 10 MB). The server checks the `%PDF-` signature, cleans the file name (UTF-8 names such as Japanese are supported) and stores the bytes in a MySQL `MEDIUMBLOB` column, so no file storage is needed.
 - You can list, delete and download documents (`?download=1`), or open one inline in a pdf.js viewer with a text layer.
 
 ### 5. Landing page: `/`
@@ -120,49 +123,51 @@ Errors share one shape: `{ error: string, details?: { path, message }[] }`.
 
 ## Database
 
-Migrations live in `backend/db/migrations` and run in order through `npm run db:migrate`. Each one runs in a transaction and is recorded in `schema_migrations`.
+Migrations live in `server/db/migrations` and run in order through `npm run db:migrate`. Each one is recorded in `schema_migrations`. MySQL commits DDL implicitly, so a migration that fails partway is not rolled back: fix the database by hand before running it again.
 
 | Table | Purpose |
 |---|---|
-| `users` | Candidate contact info, `job_title`, `visibility` JSONB |
+| `users` | Candidate contact info, `job_title`, `visibility` JSON |
 | `experiences` | Work history per user: month-precision dates, `sort_order`, `show_in_resume`, `visibility` |
 | `educations` | Education per user: graduation year 1900–2100, ordering, visibility |
 | `documents` | Imported PDFs (bytes in the row) |
 | `job_descriptions` | Created by the schema; **not used yet** |
-| `resumes` | Created by the schema (theme and JSONB content); **not used yet** |
+| `resumes` | Created by the schema (theme and JSON content); **not used yet** |
 
 ---
 
 ## Getting started
 
-Prerequisites: Node.js 22+, npm and Docker.
+Prerequisites: Node.js 22+, npm, and a locally installed MySQL server 8.0.16 or newer (check with `SELECT VERSION();`).
 
 ```bash
 npm install
-cp .env.example .env          # adjust if needed
-npm run db:up                 # start Postgres 17 in Docker
-npm run db:migrate            # apply SQL migrations
-npm run dev                   # shared (watch) + backend :4000 + frontend :5173
+cp .env.example .env                                   # adjust DATABASE_URL if needed
+mysql -u root -p -e "source server/db/setup.sql"       # one-time: create database `resume` and user `resume`
+npm run db:migrate                                     # create the tables
+npm run dev                                            # server :4000 + client :5173
 ```
 
-Open http://localhost:5173. Vite forwards `/api` to the backend.
+In development open http://localhost:5173. Vite serves the client and forwards `/api` to the Express server.
+
+For production, `npm run build` then `npm start`: one Node process on `PORT` (default 4000) serves both the API and the React app at http://localhost:4000.
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Builds `shared`, then runs all three workspaces in watch mode |
-| `npm run build` | Production build of shared → backend → frontend |
-| `npm run typecheck` | Type-checks every workspace |
-| `npm test` | Runs the unit tests (currently in `shared`) |
-| `npm run db:up` / `db:down` | Starts or stops the Postgres container |
+| `npm run dev` | Runs the server (`tsx watch`) and the client (Vite) together |
+| `npm run build` | Type-checks, compiles the server to `dist/server` and builds the client to `dist/public` |
+| `npm start` | Runs the production build (API + client on one port) |
+| `npm run typecheck` | Type-checks server, client and shared code |
+| `npm test` | Runs the unit tests in `shared/` |
+| `npm run db:migrate` | Applies pending SQL migrations to the database in `DATABASE_URL` |
 
 ### Environment variables (`.env`)
 
 | Variable | Default | Notes |
 |---|---|---|
 | `NODE_ENV` | `development` | |
-| `PORT` | `4000` | Backend port |
-| `DATABASE_URL` | `postgres://resume:resume@localhost:5432/resume` | |
-| `CORS_ORIGIN` | `http://localhost:5173` | |
+| `PORT` | `4000` | Server port |
+| `DATABASE_URL` | `mysql://resume:resume@localhost:3306/resume` | `mysql://user:password@host:port/database` |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible endpoint |
 | `OPENAI_MODEL` | `gpt-4.1-mini` | |
 | `OPENAI_KEY_TTL_MINUTES` | `60` | How long a key entered in the UI is kept |
@@ -180,17 +185,17 @@ Checked on 2026-12-10 on branch `work-mine`: `npm run typecheck` passes and `npm
 | User CRUD | ✅ Done (API and UI) |
 | PDF import and viewer | ✅ Done |
 | OpenAI key handling and content generation | ✅ Done |
-| Profile schema (experience, education, visibility) | ⚠️ Schema, migration, a read-only repository and tests exist, but there is **no API endpoint and no UI to edit them**. `profile.ts` refers to `PUT /api/users/:id/profile`, which is not implemented. Until it is, the AI only receives contact details and job title unless rows are added to the database by hand, so generated experience bullets will be empty. |
+| Profile schema (experience, education, visibility) | ⚠️ Schema, migration, a read-only model and tests exist, but there is **no API endpoint and no UI to edit them**. `profile.ts` refers to `PUT /api/users/:id/profile`, which is not implemented. Until it is, the AI only receives contact details and job title unless rows are added to the database by hand, so generated experience bullets will be empty. |
 | Theme selection (`modern`, `classic`, `technical`, `creative`) | ❌ Enum is defined; no UI or rendering |
 | Job description from a URL and keyword extraction | ❌ Schema and table exist; not wired up |
 | Saving generated resumes (`resumes` table) | ❌ Generated content is shown but not saved |
 | PDF/DOCX resume export | ❌ Not started |
 | Authentication / multi-tenant | ❌ None. Every user and document is visible to anyone who can reach the API, and the saved OpenAI key is shared by the whole server process. |
-| Backend/frontend tests | ❌ Only `shared` has unit tests |
+| Server/client tests | ❌ Only `shared/` has unit tests |
 
 ### Suggested next steps
 1. Add `GET/PUT /api/users/:id/profile` and a profile editor UI with a live preview through `toResumeData()`.
 2. Save job descriptions and generated content to `job_descriptions` and `resumes`.
 3. Add themed resume rendering and PDF/DOCX export.
 4. Add authentication, and keep the OpenAI key per session instead of per process.
-5. Add API integration tests for the backend.
+5. Add API integration tests for the server.
